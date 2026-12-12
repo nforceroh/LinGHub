@@ -2,7 +2,7 @@
 
 Two seams are checked: the D-Bus collaborators (`collaborators.py` declares
 what the adapter needs, `writes.py` provides it) and the daemon's hardware
-seam (`Mouse` and `MouseConnector`, implemented by the ratbag adapters).
+seam (`Mouse` and `MouseConnector`, implemented by the HID++ adapters).
 Nothing tied either pair together, so a method could be renamed on one side
 and only fail at runtime, on a user's machine.
 
@@ -17,7 +17,7 @@ from typing import Protocol
 
 from linghub.daemon import collaborators, writes
 from linghub.daemon.service import Mouse, MouseConnector
-from linghub.hardware.mouse import RatbagConnector, RatbagMouse
+from linghub.hardware.hidpp_mouse import HidppConnector, HidppMouse
 
 
 def _signature(fn) -> inspect.Signature:
@@ -63,8 +63,8 @@ PAIRS = (
 # the Protocols (the CLI uses `slot_readings` and `device`), so these are
 # checked for presence and signatures, not for adding nothing.
 SATISFIES = (
-    (Mouse, RatbagMouse),
-    (MouseConnector, RatbagConnector),
+    (Mouse, HidppMouse),
+    (MouseConnector, HidppConnector),
 )
 
 

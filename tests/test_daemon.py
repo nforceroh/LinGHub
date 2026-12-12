@@ -18,7 +18,7 @@ from linghub.discovery.detector import Detection, Match
 from linghub.discovery.processes import ProcessInfo
 from linghub.domain.profile import Game, Profile
 from linghub.hardware.failures import LoadRefused, MouseAbsent, MouseLost, MouseMisconfigured
-from linghub.hardware.mouse import Connected
+from linghub.hardware.hidpp_mouse import Connected
 
 DESKTOP = Profile(name="desktop")
 WOT = Profile(name="world-of-tanks", games=(Game("WorldOfTanks.exe"),))
@@ -701,25 +701,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class RetriggerTests(unittest.TestCase):
-    """A ratbagd that missed the mouse gets one nudge per node (#19)."""
+class MisconfiguredTests(unittest.TestCase):
+    """A misconfigured mouse is logged, not nudged: direct discovery has no
+    enumeration race to cure (#19 belonged to ratbagd)."""
 
-    def test_a_misconfigured_node_is_nudged_once(self):
+    def test_a_misconfigured_mouse_is_logged_and_retried(self):
         h = DaemonHarness(self)
-        h.mouse.error = MouseMisconfigured(
-            "ratbagd missed it", node="hidraw5"
-        )
-        with mock.patch("linghub.hardware.retrigger.nudge", new=mock.AsyncMock()) as nudge:
-            with self.assertLogs("linghub.daemon", "DEBUG"):
-                for _ in range(3):
-                    h.tick()
-        self.assertEqual(nudge.await_count, 1, "once per node, not once per retry")
-        nudge.assert_awaited_with("hidraw5")
-
-    def test_a_misconfiguration_without_a_node_is_not_nudged(self):
-        h = DaemonHarness(self)
-        h.mouse.error = MouseMisconfigured("multiple G502 devices found; unplug one")
-        with mock.patch("linghub.hardware.retrigger.nudge", new=mock.AsyncMock()) as nudge:
-            with self.assertLogs("linghub.daemon", "DEBUG"):
-                h.tick()
-        nudge.assert_not_awaited()
+        h.mouse.error = MouseMisconfigured("install the udev rule")
+        with self.assertLogs("linghub.daemon", "DEBUG"):
+            h.tick()
+            h.tick()
+        self.assertEqual(h.mouse.connects, 2)

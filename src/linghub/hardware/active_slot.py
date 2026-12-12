@@ -1,16 +1,16 @@
-"""Decide the active slot: the mouse's answer, with ratbagd's as a fallback.
+"""Decide the active slot: the mouse's answer, and only the mouse's.
 
-The rules from #2 (ADR-0010):
+The rules from #2 (ADR-0010, as amended by the HID++ conversion):
 
-- The mouse wins. When ratbagd believes otherwise, that is logged once for
-  as long as the disagreement lasts.
 - A node that is gone (OSError) is a lost mouse: it propagates, and the
   daemon reconnects.
 - A mouse that is silent or answers with an error leaves the slot unknown:
   SlotUnknown, which is neither drift nor a lost mouse.
-- A node the user may not open (another session has the seat) falls back to
-  ratbagd's answer, with one warning until access comes back.
+- A node the user may not open leaves the slot unknown, with one warning.
 - Host mode leaves the slot unknown, with one warning.
+
+There is no second source any more: writes and reads both go to the mouse
+over HID++, so there is no cached belief to fall back to.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import asyncio
 import enum
 import logging
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Protocol, assert_never
+from typing import Protocol, assert_never
 
 from . import hidpp
 from .failures import SlotUnknown
@@ -50,62 +50,52 @@ class NoReading:
 
 @dataclass(frozen=True)
 class SlotReadings:
-    """What each source said about the active slot, without a verdict.
+    """What the mouse said about the active slot, without a verdict.
 
     `answer` is the mouse's slot, or a NoReading saying why it couldn't say.
-    `believed` is ratbagd's answer, None if it believes no slot is active.
+    `believed` is kept for callers that still carry the field; it is always
+    None now that there is no second source.
     """
 
     answer: int | NoReading
-    believed: int | None
+    believed: int | None = None
 
 
 class ActiveSlotReader:
     """Reads the active slot once per check, applying the rules above."""
 
-    def __init__(
-        self,
-        believed: Callable[[], Awaitable[int | None]],
-        mouse: MouseSlot | None,
-    ):
-        """`believed` is ratbagd's answer; `mouse` is None when the node
-        behind the device could not be confirmed, leaving only ratbagd."""
-        self._believed = believed
+    def __init__(self, mouse: MouseSlot | None):
+        """`mouse` is None when no node could be confirmed, leaving the
+        slot unknown on every check."""
         self._mouse = mouse
-        self._disagreement: tuple[int | None, int] | None = None
         self._refused = False
         self._host_mode = False
 
     @property
     def can_read(self) -> bool:
-        """True when there is a mouse to ask.
-
-        A caller deciding whether to ask at all needs this one answer; how
-        the reader stores the mouse is the reader's business.
-        """
+        """True when there is a mouse to ask."""
         return self._mouse is not None
 
     async def readings(self) -> SlotReadings:
-        """Both answers, and why the mouse couldn't give one, if it couldn't.
+        """The mouse's answer, and why it couldn't give one if it couldn't.
 
         Decides nothing and logs nothing: `read` applies the daemon's rules
-        on top, and `linghub status` shows both answers as they are (#5).
+        on top, and `linghub status` shows the answer as it is (#5).
         A gone node still raises OSError: that is a lost mouse, not a reading.
         """
-        believed = await self._believed()
         if self._mouse is None:
-            return SlotReadings(NoReading(Reason.UNCONFIRMED_NODE), believed)
+            return SlotReadings(NoReading(Reason.UNCONFIRMED_NODE))
         try:
             # Off the event loop: a silent mouse costs a timeout, and the
             # daemon's D-Bus interface must keep answering meanwhile.
             actual = await asyncio.to_thread(self._mouse.active_slot)
         except PermissionError as exc:
-            return SlotReadings(NoReading(Reason.NO_PERMISSION, str(exc)), believed)
+            return SlotReadings(NoReading(Reason.NO_PERMISSION, str(exc)))
         except hidpp.HostMode as exc:
-            return SlotReadings(NoReading(Reason.HOST_MODE, str(exc)), believed)
+            return SlotReadings(NoReading(Reason.HOST_MODE, str(exc)))
         except (hidpp.NoReply, hidpp.HidppError) as exc:
-            return SlotReadings(NoReading(Reason.NO_ANSWER, str(exc)), believed)
-        return SlotReadings(actual, believed)
+            return SlotReadings(NoReading(Reason.NO_ANSWER, str(exc)))
+        return SlotReadings(actual)
 
     async def read(self) -> int | None:
         """The active slot by the daemon's rules, logging each change once."""
@@ -116,29 +106,23 @@ class ActiveSlotReader:
 
         self._refused = False
         self._host_mode = False
-        believed, actual = readings.believed, readings.answer
-        if believed != actual:
-            if self._disagreement != (believed, actual):
-                logger.info("ratbagd says slot %s, the mouse says slot %s", believed, actual)
-                self._disagreement = (believed, actual)
-        else:
-            self._disagreement = None
-        return actual
+        return readings.answer
 
     def _without_an_answer(self, readings: SlotReadings) -> int | None:
         """The daemon's verdict when the mouse could not say, logging once."""
-        no_reading, believed = readings.answer, readings.believed
+        no_reading = readings.answer
+        assert isinstance(no_reading, NoReading)
         match no_reading.reason:
             case Reason.UNCONFIRMED_NODE:
-                return believed
+                raise SlotUnknown("the device node could not be confirmed")
             case Reason.NO_PERMISSION:
                 if not self._refused:
                     logger.warning(
                         "permission to read the mouse was refused (%s); "
-                        "using ratbagd's answer until it comes back", no_reading.detail,
+                        "install the udev rule that grants access", no_reading.detail,
                     )
                     self._refused = True
-                return believed
+                raise SlotUnknown("no permission to read the mouse")
             case Reason.HOST_MODE:
                 if not self._host_mode:
                     logger.warning(

@@ -1,115 +1,106 @@
-"""Encoding of bindings into ratbagd's Button.Mapping values.
+"""Encoding of domain bindings into onboard profile bindings.
 
-The mapping is a `(uv)` struct: an action type and a variant payload. The
-payload shape depends on the type, so this module owns the translation from
-our Binding vocabulary to those numbers.
+The config and UI speak LinGHub's Binding vocabulary (`button`, `key`,
+`special`, `macro`, `disabled`); the mouse stores 4-byte bindings in its
+profile sectors. This module owns the translation, and stays the authority
+config loading validates against: a binding it rejects never reaches the
+config file.
 
-Special action numbers were verified against a G502 on libratbag 0.18 by
-setting each action and reading the resulting mapping back.
+`encode` returns an `onboard.Binding` for every type except `macro`, which
+needs a flash sector of its own: use `macro_steps` for the steps and let the
+mouse adapter allocate the sector and build the `onboard.Macro` pointer.
 """
 
 from __future__ import annotations
 
 from ..domain.profile import Binding
-
-
-# Action types, from libratbag-enums.h.
-ACTION_NONE = 0
-ACTION_BUTTON = 1
-ACTION_SPECIAL = 2
-ACTION_KEY = 3
-ACTION_MACRO = 4
-
-# Special actions are encoded as (1 << 30) + n.
-SPECIAL_BASE = 1 << 30
-
-SPECIAL_ACTIONS: dict[str, int] = {
-    "doubleclick": 1,
-    "wheel-left": 2,
-    "wheel-right": 3,
-    "wheel-up": 4,
-    "wheel-down": 5,
-    "ratchet-mode-switch": 6,
-    "resolution-cycle-up": 7,
-    "resolution-cycle-down": 8,
-    "resolution-up": 9,
-    "resolution-down": 10,
-    "resolution-alternate": 11,
-    "resolution-default": 12,
-    "profile-cycle-up": 13,
-    "profile-cycle-down": 14,
-    "profile-up": 15,
-    "profile-down": 16,
-    "second-mode": 17,
-    "battery-level": 18,
-}
-
-# Macro event types.
-MACRO_KEY_PRESS = 1
-MACRO_KEY_RELEASE = 2
-MACRO_WAIT = 3
+from . import keys, macro_format, onboard
 
 
 class BindingError(ValueError):
-    """A binding cannot be expressed as a ratbagd mapping."""
+    """A binding cannot be expressed as an onboard binding."""
 
 
-def _keycode(name: str) -> int:
-    """Resolve a Linux input-event-code name to its numeric code.
+# LinGHub special names -> firmware special codes (onboard.SPECIAL).
+SPECIAL_ACTIONS: dict[str, str] = {
+    "resolution-up": "dpi-up",
+    "resolution-down": "dpi-down",
+    "resolution-cycle-up": "dpi-cycle",
+    "resolution-cycle-down": "dpi-cycle",  # firmware cycles both ways; see below
+    "resolution-alternate": "dpi-shift",
+    "resolution-default": "dpi-default",
+    "wheel-left": "tilt-left",
+    "wheel-right": "tilt-right",
+    "wheel-up": "scroll-up",
+    "wheel-down": "scroll-down",
+    "profile-cycle-up": "profile-cycle",
+    "profile-cycle-down": "profile-prev",
+    "profile-up": "profile-next",
+    "profile-down": "profile-prev",
+    "second-mode": "gshift",
+    "battery-level": "battery",
+    "ratchet-mode-switch": "mode-switch",
+}
 
-    Uses the kernel's own table so the mapping cannot drift from the headers.
+# Names with no firmware equivalent. Kept explicit so the error says why,
+# rather than a bare "unknown special action".
+_UNMAPPABLE = {
+    "doubleclick": "the firmware has no double-click action; "
+                   "use a macro with two clicks instead",
+    "resolution-cycle-down": None,  # mapped above; placeholder removed below
+}
+_UNMAPPABLE.pop("resolution-cycle-down")
+
+
+def encode(binding: Binding) -> onboard.Binding:
+    """Translate a domain Binding into an onboard binding.
+
+    Raises BindingError for anything the mouse cannot express. A `macro`
+    binding raises too: it needs a sector, which only the adapter allocates
+    (see `macro_steps`).
     """
-    import re
-    from pathlib import Path
-
-    if not re.fullmatch(r"KEY_[A-Z0-9_]+", name):
-        raise BindingError(f"key binding must be a KEY_* name, got {name!r}")
-
-    for header in (
-        Path("/usr/include/linux/input-event-codes.h"),
-        Path("/usr/include/linux/input.h"),
-    ):
-        try:
-            text = header.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        match = re.search(rf"^#define\s+{name}\s+(0x[0-9a-fA-F]+|\d+)", text, re.MULTILINE)
-        if match:
-            return int(match.group(1), 0)
-
-    raise BindingError(f"unknown key name {name!r}")
-
-
-def encode(binding: Binding) -> tuple[int, object]:
-    """Translate a Binding into a (action_type, payload) pair."""
     if binding.type == "disabled":
-        # ADR-0003: never write ACTION_NONE, which corrupts G502 Hero buttons.
-        # A special action that does nothing useful is the safe substitute.
-        return ACTION_SPECIAL, SPECIAL_BASE + SPECIAL_ACTIONS["resolution-default"]
+        # The firmware's own no-action. ADR-0003's ratbag workaround (never
+        # write ACTION_NONE) does not apply to direct sector writes: 0x80 0x00
+        # is the documented disabled binding.
+        return onboard.Disabled()
 
     if binding.type == "button":
         number = int(binding.value)
-        if not 1 <= number <= 30:
+        if not 1 <= number <= 16:
             raise BindingError(f"button number {number} is out of range")
-        return ACTION_BUTTON, number
+        return onboard.MouseButton(1 << (number - 1))
 
     if binding.type == "special":
         name = str(binding.value)
-        if name not in SPECIAL_ACTIONS:
+        if name in _UNMAPPABLE:
+            raise BindingError(f"special action {name!r} cannot be used: {_UNMAPPABLE[name]}")
+        firmware = SPECIAL_ACTIONS.get(name)
+        if firmware is None:
             raise BindingError(f"unknown special action {name!r}")
-        return ACTION_SPECIAL, SPECIAL_BASE + SPECIAL_ACTIONS[name]
+        return onboard.Special(onboard.SPECIAL_CODES[firmware])
 
     if binding.type == "key":
-        return ACTION_KEY, _keycode(str(binding.value))
+        try:
+            modifiers, usage = keys.hid_usage(str(binding.value))
+        except ValueError as exc:
+            raise BindingError(str(exc)) from exc
+        return onboard.Key(modifiers, usage)
 
     if binding.type == "macro":
-        return ACTION_MACRO, _encode_macro(str(binding.value))
+        # Validated here so config loading rejects a bad spec at load time;
+        # the sector itself is allocated by the mouse adapter at write time.
+        macro_steps(str(binding.value))
+        raise BindingError(
+            "a macro binding needs a flash sector; "
+            "the mouse adapter encodes it via macro_steps()"
+        )
 
     raise BindingError(f"unsupported binding type {binding.type!r}")
 
 
-def _encode_macro(spec: str) -> list[tuple[int, int]]:
-    """Encode a macro spec into (event_type, value) pairs.
+def macro_steps(spec: str) -> list[tuple]:
+    """Translate a macro spec into onboard macro steps.
 
     The spec is a space-separated sequence of tokens:
       `KEY_A`   press and release
@@ -117,25 +108,37 @@ def _encode_macro(spec: str) -> list[tuple[int, int]]:
       `-KEY_A`  release only
       `t300`    wait 300 ms
 
-    The G502 accepts a chord (press modifiers, press key, release key, release
-    modifiers) but rejects timed sequences at commit time, so waits are
-    encoded but will fail on this hardware.
+    Modifier keys become modifier-only presses (usage 0), matching how the
+    firmware represents chords.
     """
-    events: list[tuple[int, int]] = []
+    steps: list[tuple] = []
     for token in spec.split():
         if token.startswith("t") and token[1:].isdigit():
-            events.append((MACRO_WAIT, int(token[1:])))
-        elif token.startswith("+"):
-            events.append((MACRO_KEY_PRESS, _keycode(token[1:])))
+            steps.append(("delay", int(token[1:])))
+            continue
+        if token.startswith("+"):
+            name, kind = token[1:], "key-down"
         elif token.startswith("-"):
-            events.append((MACRO_KEY_RELEASE, _keycode(token[1:])))
+            name, kind = token[1:], "key-up"
         else:
-            code = _keycode(token)
-            events.append((MACRO_KEY_PRESS, code))
-            events.append((MACRO_KEY_RELEASE, code))
+            name, kind = token, None
+        try:
+            modifiers, usage = keys.hid_usage(name)
+        except ValueError as exc:
+            raise BindingError(str(exc)) from exc
+        if kind is None:
+            steps.append(("key-down", modifiers, usage))
+            steps.append(("key-up", modifiers, usage))
+        else:
+            steps.append((kind, modifiers, usage))
 
-    if not events:
+    if not steps:
         raise BindingError("macro must contain at least one event")
-    if len(events) > 256:
+    if len(steps) > 256:
         raise BindingError("macro exceeds the 256-event limit")
-    return events
+    return steps
+
+
+def macro_bytes(spec: str) -> bytes:
+    """The macro spec as onboard format-1 bytes, END included."""
+    return macro_format.encode(macro_steps(spec))

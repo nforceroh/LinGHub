@@ -1,7 +1,7 @@
 """Which slot a profile belongs in, and whether the mouse agrees.
 
 The G502 has five slots, but only 0 and 1 can be activated: slots 2-4 are
-disabled in the hardware, so ratbagd refuses to make them active. Per-game
+disabled in the hardware, so the firmware refuses to make them active. Per-game
 profiles are therefore kept on disk and loaded into slot 1 when their game
 starts, rather than each being pinned to a slot of its own. See ADR-0001.
 
@@ -29,8 +29,8 @@ def drifted(loaded: Profile | None, active_slot: int | None) -> bool:
     """True when the hardware is not where the loaded profile belongs.
 
     Something outside the daemon can move the active slot: the mouse's own
-    profile button, a `ratbagctl` call, or a KVM reconnect that makes ratbagd
-    fall back to slot 0. Noticing the disagreement is what lets the next write
+    profile button, another tool writing the mouse, or a KVM reconnect.
+    Noticing the disagreement is what lets the next write
     correct it.
 
     A missing loaded profile is not drift. Before the first write there is

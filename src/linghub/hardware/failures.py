@@ -1,9 +1,9 @@
 """What can go wrong at the Mouse seam, in the daemon's terms (#8).
 
-The hardware modules fail in many ways: D-Bus errors, ratbagd refusing a
-write, a hidraw node vanishing, the encoder rejecting a key name. The daemon
+The hardware modules fail in many ways: a hidraw node vanishing, the
+firmware refusing a write, the encoder rejecting a key name. The daemon
 needs to know only what each failure *means*, so the public methods of
-`RatbagMouse` and `RatbagConnector` translate every failure into one of
+`HidppMouse` and `HidppConnector` translate every failure into one of
 these, once. Anything else that escapes is a bug.
 
 Deliberately not RuntimeError, OSError or ValueError: lower modules raise
@@ -21,7 +21,7 @@ class MouseFailure(Exception):
 
 
 class MouseAbsent(MouseFailure):
-    """Connecting found no mouse: not found, or ratbagd not answering.
+    """Connecting found no mouse: not found, or asleep.
 
     Usually transient (a KVM switch, the mouse asleep), so the daemon keeps
     looking. The message says which.
@@ -29,12 +29,10 @@ class MouseAbsent(MouseFailure):
 
 
 class MouseMisconfigured(MouseFailure):
-    """Connecting can't work as things stand: two G502s, an unsupported ratbagd.
+    """Connecting can't work as things stand: no permission, unsupported format.
 
     Retrying won't help until something changes, so the message says what
-    would fix it. `node` carries the hidraw node a fix would name, when the
-    fix is one: a ratbagd that missed a connected mouse can be nudged into
-    seeing it (#19), and the daemon hands the node to the retrigger helper.
+    would fix it (usually: install the udev rule and replug).
     """
 
     def __init__(self, message: str, *, node: str | None = None):

@@ -4,10 +4,11 @@ A profile manager for the Logitech G502 family on Linux. It edits named profiles
 — button bindings, DPI table, LED settings and report rate — and loads the right
 one into the mouse when a game starts.
 
-LinGHub talks to [ratbagd](https://github.com/libratbag/libratbag) over the
-system D-Bus. It does not use `ratbagctl`, and it does not create virtual input
-devices: every binding is written to the mouse's own memory, so games see real
-hardware events.
+LinGHub talks to the mouse directly over HID++ 2.0 (`/dev/hidraw`). It does
+not use ratbagd or `ratbagctl`, and it does not create virtual input devices:
+every binding is written to the mouse's own memory, so games see real hardware
+events. Close Piper/ratbagd while using LinGHub: they write the same onboard
+memory and would fight over it.
 
 ## Status
 
@@ -21,9 +22,10 @@ testing on the other six G502 variants.
 
 ## Requirements
 
-- Linux with ratbagd running (Fedora: `libratbag-ratbagd`)
+- Linux with the LinGHub udev rule installed (the RPM ships it; a clone
+  install needs it copied to `/etc/udev/rules.d/` by hand)
 - Python 3.11+
-- A G502 variant supported by libratbag
+- A supported G502 variant (see the button map)
 
 ## Install
 
@@ -91,8 +93,8 @@ linghub status        # what the daemon is doing, and which slot the mouse says 
 linghub tray          # show a tray icon for switching profiles
 ```
 
-`switch` reports that ratbagd has queued a commit. Commits are asynchronous, so
-that message does not confirm the hardware write succeeded.
+Profile loads go through the daemon, which writes and verifies them on the
+mouse before reporting success.
 
 `init` writes one desktop profile holding the G502's own settings — 1000 Hz,
 400/800/1000 DPI with 800 active, buttons 1–5, DPI up/down on 6 and 7, and a
@@ -161,8 +163,8 @@ ignores the key-event form — so the editor offers both, as "A single key" and
 "A single key, as a macro". See [ADR-0008](docs/adr/0008-key-versus-macro.md).
 
 The dialog only offers bindings the hardware can actually encode. `second-mode`
-is deliberately absent because libratbag rejects it on the G502 (issue #1798); if
-a config already contains it, the table shows the raw name so it can be replaced.
+(G-Shift) is offered and maps to the firmware's G-Shift action; `doubleclick`
+has no firmware equivalent and is not offered.
 
 The daemon survives the mouse disappearing: a KVM switch, an unplugged cable or
 a flat battery all remove the device node. It keeps detecting games, drops its
@@ -206,7 +208,7 @@ daemon, and "Open LinGHub" starts the UI as a subprocess.
 
 Note that if you already run [Solaar](https://github.com/pwr-Solaar/Solaar) it
 has its own tray icon for Logitech hardware, including battery reporting that
-ratbagd does not expose. Two icons for one mouse is clutter; the LinGHub tray is
+the kernel does not expose for wired mice. Two icons for one mouse is clutter; the LinGHub tray is
 worth it only if you want click-to-open and profile switching from the tray.
 
 ## Running as a service
@@ -249,20 +251,18 @@ systemctl --user status linghub-dev.service    # clone install
 journalctl --user -u linghub.service -f
 ```
 
-### "the G502 is connected but ratbagd has not picked it up"
+### "the G502 is there but this user may not open it"
 
-ratbagd enumerates hidraw nodes once at startup and does not rescan, so a
-mouse that finishes initializing after ratbagd started is never added — and
-there is no D-Bus call to force a rescan. When the daemon sees a G502 in sysfs
-that ratbagd has no device for, it says so and names the node. The nudge has
-to run as root; the daemon cannot do it for you:
+LinGHub opens the mouse's hidraw node directly, which needs the udev rule
+that grants the logged-in user access. The RPM installs it to
+`/usr/lib/udev/rules.d/70-linghub.rules`. For a clone install, copy it by
+hand and replug the mouse:
 
 ```console
-$ sudo udevadm trigger --action=add --sysname-match=hidraw12
+$ sudo install -m644 packaging/70-linghub.rules /etc/udev/rules.d/
+$ sudo udevadm control --reload
+$ sudo udevadm trigger --action=change --subsystem-match=hidraw
 ```
-
-Use the node from the message. This re-runs the device-add path, so ratbagd
-picks the mouse up on its own; no restart of ratbagd is needed.
 
 ## Versions and releases
 
@@ -392,7 +392,7 @@ settings. The packaged file is used until you place your own.
 
 ## Documentation
 
-- [Button map](docs/button-map.md) — manual number, G-name and ratbag index for
+- [Button map](docs/button-map.md) — manual number, G-name and onboard slot for
   every button, plus the supported variants
 - [Glossary](GLOSSARY.md) — the vocabulary this project uses
 - [Architecture decisions](docs/adr/) — why the design is the way it is
@@ -405,11 +405,12 @@ settings. The packaged file is used until you place your own.
 ```
 src/linghub/
 ├── domain/          Profile, Game, Binding — pure, no I/O
-├── hardware/        ratbagd: reading, encoding, writing and verifying
-│   ├── mouse.py     the mouse as the daemon sees it: connect, write, verify, read the slot
+├── hardware/        HID++: discovery, codecs, writing and verifying
+│   ├── hidpp_mouse.py  the mouse as the daemon sees it: connect, write, verify, read the slot
 │   ├── failures.py  what can go wrong, in the daemon's terms: absent, lost, refused…
-│   ├── hidpp.py     asks the mouse itself which slot it is on (ADR-0010)
-│   └── active_slot.py    the mouse's answer over ratbagd's, and what a failed read means
+│   ├── hidpp.py     the HID++ transport and onboard sector access
+│   ├── onboard.py   profile/directory/binding/LED codecs (read-modify-write)
+│   └── active_slot.py    the mouse's answer, and what a failed read means
 ├── discovery/       /proc and GameMode: is a game running?
 ├── daemon/
 │   ├── service.py   the run loop; detection and the mouse are injected
