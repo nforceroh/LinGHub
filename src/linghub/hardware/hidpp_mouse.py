@@ -423,21 +423,26 @@ def _paired_index(path: Path, names: set[str]) -> int | None:
         transport.close()
 
 
+def _dev_node(sys_path: Path) -> Path:
+    """The /dev node for a sysfs hidraw entry (`.../hidraw11` -> `/dev/hidraw11`)."""
+    return Path("/dev") / sys_path.name
+
+
 def _find_mouse(
     sys_root: Path,
     open_transport: Callable[[Path], hidpp.Transport],
 ) -> tuple[Path, int, int]:
-    """(node, product id, device index) of the first supported G502."""
+    """(device node, product id, device index) of the first supported G502."""
     nodes = _hidpp_nodes(sys_root)
     for pid in _CABLE_PIDS + _NODE_PIDS:
         for path, product, phys in nodes:
             if product == pid:
-                return path, pid, _phys_index(phys)
+                return _dev_node(path), pid, _phys_index(phys)
     for path, product, phys in nodes:
         if product in _RECEIVER_PIDS and _phys_index(phys) == hidpp.WIRED:
-            index = _paired_index(path, _G502_NAMES)
+            index = _paired_index(_dev_node(path), _G502_NAMES)
             if index:
-                return path, product, index
+                return _dev_node(path), product, index
     raise MouseAbsent(NOT_FOUND)
 
 
