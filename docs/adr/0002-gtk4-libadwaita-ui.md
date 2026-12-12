@@ -62,3 +62,9 @@ framework.
 **Revisit this ADR if** libadwaita becomes a distribution burden, the UI needs
 something GTK4 cannot do, or the window is being rewritten for unrelated
 reasons — at which point Qt6 should be costed properly rather than dismissed.
+
+**Flagged 2026-12-12 (#30):** one premise above has expired —
+`python3-pyside6` is now packaged for Fedora (6.12.1 in Fedora 45), so the
+packaging objection to Qt no longer holds. A future GTK→Qt migration is
+tracked in #30, sequenced after HID++ hardware validation. The tray-process
+split and the port costings above are unchanged.

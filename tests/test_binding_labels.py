@@ -8,7 +8,7 @@ user a cryptic error from libratbag long after they made the choice.
 import unittest
 
 from linghub.domain.profile import Binding
-from linghub.hardware.mapping import SPECIAL_ACTIONS, encode
+from linghub.hardware.mapping import SPECIAL_ACTIONS, encode, macro_steps
 from linghub.ui.assignments.catalogue import (
     BUTTON_CHOICES,
     COMMON_KEYS,
@@ -90,7 +90,7 @@ class ChordTests(unittest.TestCase):
     def test_chord_encodes(self):
         """The generated spec must be accepted by the macro encoder."""
         spec = describe_chord(["KEY_LEFTCTRL", "KEY_C"])
-        encode(Binding("macro", spec))
+        macro_steps(spec)
 
     def test_empty_chord_is_empty(self):
         self.assertEqual(describe_chord([]), "")

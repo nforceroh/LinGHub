@@ -71,12 +71,14 @@ class FormatMouseTests(unittest.TestCase):
             "Active slot    : 1 (world-of-tanks)",
         )
 
-    def test_disagreement_shows_ratbagds_belief(self):
-        self.assertIn("Active slot    : 0 (desktop) · ratbagd says 2", self._found(0, 2))
+    def test_disagreement_shows_only_the_mouse_answer(self):
+        # There is no second source any more: the mouse is the only answer.
+        self.assertIn("Active slot    : 0 (desktop)", self._found(0, 2))
+        self.assertNotIn("ratbagd", self._found(0, 2))
 
     def test_no_answer(self):
         self.assertIn(
-            "Active slot    : unknown (the mouse did not answer; asleep?) · ratbagd says 1",
+            "Active slot    : unknown (the mouse did not answer; asleep?)",
             self._no_reading(Reason.NO_ANSWER, 1),
         )
 
@@ -86,15 +88,15 @@ class FormatMouseTests(unittest.TestCase):
             self._no_reading(Reason.HOST_MODE, 1),
         )
 
-    def test_no_permission_shows_ratbagds_answer_and_says_so(self):
+    def test_no_permission_says_to_install_the_udev_rule(self):
         self.assertIn(
-            "Active slot    : 1 (world-of-tanks) · ratbagd's answer; no permission to read the mouse",
+            "Active slot    : unknown (no permission to read the mouse; install the udev rule)",
             self._no_reading(Reason.NO_PERMISSION, 1),
         )
 
-    def test_an_unconfirmed_node_shows_ratbagds_answer_and_says_so(self):
+    def test_an_unconfirmed_node_says_so(self):
         self.assertIn(
-            "· ratbagd's answer; the device node could not be confirmed",
+            "Active slot    : unknown (the device node could not be confirmed)",
             self._no_reading(Reason.UNCONFIRMED_NODE, 1),
         )
 

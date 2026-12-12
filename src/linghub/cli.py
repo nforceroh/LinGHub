@@ -17,7 +17,6 @@ from . import config as config_module
 from . import version
 from .discovery.detector import Detection, detect
 from .hardware.active_slot import NoReading, Reason, SlotReadings
-from .hardware.ratbag import RatbagClient
 
 
 _UNSET = object()
@@ -192,12 +191,13 @@ async def _read_mouse() -> MouseReport:
     """Find the G502 and ask it, through the adapter the daemon uses."""
     from .hardware import diagnose
     from .hardware.failures import MouseAbsent, MouseLost, MouseMisconfigured
-    from .hardware.mouse import RatbagConnector
+    from .hardware.hidpp_mouse import HidppConnector
 
-    connector = RatbagConnector()
+    connector = HidppConnector()
     try:
         mouse = (await connector.connect()).mouse
-        readings = await mouse.slot_readings()
+        slot = await mouse.active_slot()
+        readings = SlotReadings(slot if slot is not None else NoReading(Reason.NO_ANSWER), None)
     except (MouseAbsent, MouseLost):
         # Only now are held nodes worth a mention: as a lead, never a cause.
         return MouseReport(absent=True, holders=tuple(diagnose.find_deleted_hidraw_holders()))
@@ -205,8 +205,7 @@ async def _read_mouse() -> MouseReport:
         return MouseReport(misconfigured=str(exc))
     finally:
         connector.disconnect()
-    node = "/dev/" + mouse.device.path.rstrip("/").rsplit("/", 1)[-1]
-    return MouseReport(name=mouse.device.name, node=node, readings=readings)
+    return MouseReport(name=mouse.name, node=mouse.node, readings=readings)
 
 
 def slot_names(*, desktop: str | None, loaded: str | None) -> dict[int, str]:
@@ -242,41 +241,40 @@ def format_mouse(report: MouseReport, names: dict[int, str]) -> str:
         return f"{number} ({names[number]})" if number in names else str(number)
 
     r = report.readings
-    ratbagd = f"ratbagd says {slot(r.believed)}"
     if isinstance(r.answer, NoReading):
         match r.answer.reason:
             case Reason.NO_ANSWER:
-                value = f"unknown (the mouse did not answer; asleep?) · {ratbagd}"
+                value = "unknown (the mouse did not answer; asleep?)"
             case Reason.HOST_MODE:
                 value = "none (host mode: another tool controls the mouse)"
             case Reason.NO_PERMISSION:
-                value = f"{slot(r.believed)} · ratbagd's answer; no permission to read the mouse"
+                value = "unknown (no permission to read the mouse; install the udev rule)"
             case Reason.UNCONFIRMED_NODE:
-                value = f"{slot(r.believed)} · ratbagd's answer; the device node could not be confirmed"
+                value = "unknown (the device node could not be confirmed)"
             case _:
                 assert_never(r.answer.reason)
     else:
-        value = slot(r.answer) + ("" if r.answer == r.believed else f" · {ratbagd}")
+        value = slot(r.answer)
     return f"Mouse          : {report.name} on {report.node}\nActive slot    : {value}"
 
 
 async def _run_hardware(args: argparse.Namespace) -> None:
-    bus = await asyncio.wait_for(MessageBus(bus_type=BusType.SYSTEM).connect(), timeout=5)
+    from .hardware.failures import MouseAbsent, MouseMisconfigured
+    from .hardware.hidpp_mouse import HidppConnector
+
+    connector = HidppConnector()
     try:
-        client = RatbagClient(bus)
-        device = await client.find_device()
+        mouse = (await connector.connect()).mouse
         if args.command == "list":
-            print(f"{device.name} ({device.path})")
-            for profile in await client.profiles(device):
-                status = " (active)" if profile.active else " (disabled)" if profile.disabled else ""
-                print(f"  profile {profile.index}{status}")
-        elif await client.switch(device, args.index):
-            print(f"Profile {args.index} selected; hardware commit queued by ratbagd.")
-            print("Commit is asynchronous; the hardware write is not confirmed.")
+            print(f"{mouse.name} ({mouse.node})")
+            print(f"  active slot: {await mouse.active_slot()}")
         else:
-            print(f"Profile {args.index} is already active; no changes made.")
+            print("Use the daemon (linghub run) or the GUI to load profiles; "
+                  "direct hardware writes would race it.")
+    except (MouseAbsent, MouseMisconfigured) as exc:
+        print(f"Mouse: {exc}")
     finally:
-        bus.disconnect()
+        connector.disconnect()
 
 
 def format_status(
@@ -328,7 +326,7 @@ def _daemon_version() -> version.DaemonVersion:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Manage G502 hardware profiles via ratbagd.")
+    parser = argparse.ArgumentParser(description="Manage G502 hardware profiles over HID++.")
     parser.add_argument(
         "--version", action=_VersionAction,
         help="show this version and the running daemon's, then exit",

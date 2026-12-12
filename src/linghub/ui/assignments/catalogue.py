@@ -140,7 +140,6 @@ SPECIAL_CHOICES: tuple[tuple[str, str], ...] = (
     ("resolution-cycle-down", "Previous DPI setting"),
     ("resolution-alternate", "Momentary DPI shift"),
     ("resolution-default", "Reset DPI to default"),
-    ("doubleclick", "Double click"),
     ("wheel-up", "Scroll up"),
     ("wheel-down", "Scroll down"),
     ("wheel-left", "Scroll left"),
